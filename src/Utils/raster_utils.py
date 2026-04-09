@@ -21,6 +21,9 @@ from PIL import Image, ImageOps
 from pathlib import Path
 import math
 
+from Utils.weedmap_utils import DroneFootprintDataset, process_loader
+import onnxruntime
+
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".tif", ".tiff"}
 
@@ -44,27 +47,43 @@ def warp_image_to_polygon(img_arry, polygon, coordinate_array):
     else:
         img_arry_equalized = img_arry
 
+    batch_size = 8
+    model_path = "/home/ngnz/PycharmProjects/VoroScopePaper/models/train4/best.onnx"
+    slc_size = 1024
+    target_shape = (6144, 8192)
+    original_shape = img_arry_equalized.shape[:2]
+    conf_thres = 0.2
+    dataset = DroneFootprintDataset(img_arry_equalized, slc_size=slc_size)
+    options = onnxruntime.SessionOptions()
+    options.enable_profiling = True
+    session = onnxruntime.InferenceSession(model_path, sess_options=options, providers=['CPUExecutionProvider'])
+
+    weedmap = process_loader(session, dataset, batch_size=batch_size, conf_thres=conf_thres, target_shape=target_shape,
+                             original_shape=original_shape)
+
+
+
     # Continue with warping as before
     src_points = np.float32([
         [0, 0],
-        [img_arry_equalized.shape[1], 0],
-        [img_arry_equalized.shape[1], img_arry_equalized.shape[0]],
-        [0, img_arry_equalized.shape[0]]
+        [weedmap.shape[1], 0],
+        [weedmap.shape[1], weedmap.shape[0]],
+        [0, weedmap.shape[0]]
     ])
 
     # Calculate bounds, resolution, and destination points as before
 
     minx, miny, maxx, maxy = polygon.bounds
-    resolution_x = (maxx - minx) / img_arry_equalized.shape[1]
-    resolution_y = (maxy - miny) / img_arry_equalized.shape[0]
+    resolution_x = (maxx - minx) / weedmap.shape[1]
+    resolution_y = (maxy - miny) / weedmap.shape[0]
 
     dst_points = np.float32([gps_to_pixel(coord, minx, maxy, resolution_x, resolution_y) for coord in coordinate_array])
 
     # Apply warping to the CLAHE-processed image
     try:
         h_matrix, _ = cv.findHomography(src_points, dst_points, cv.RANSAC, 5)
-        georef_image_array = cv.warpPerspective(img_arry_equalized, h_matrix,
-                                                (img_arry_equalized.shape[1], img_arry_equalized.shape[0]),
+        georef_image_array = cv.warpPerspective(weedmap, h_matrix,
+                                                (weedmap.shape[1], weedmap.shape[0]),
                                                 borderMode=cv.BORDER_CONSTANT, borderValue=(0, 0, 0))
     except Exception as e:
         logger.opt(exception=True).warning(f"Error warping image to polygon: {e}")
